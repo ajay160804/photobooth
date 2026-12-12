@@ -18,7 +18,7 @@ class Login extends CI_Controller {
             if ($user && password_verify($password, $user->password)) {
                 $this->session->set_userdata('admin_logged_in', TRUE);
                 $this->session->set_userdata('admin_username', $user->username);
-                redirect('Admin/templates');
+                redirect('Admin/dashboard');
             } else {
                 $data['error'] = 'Username atau password salah.';
                 $this->load->view('login', $data);

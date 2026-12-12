@@ -8,8 +8,17 @@ import { PaymentGate } from '@/features/payment/PaymentGate';
 import { TemplateSelector } from '@/features/template/TemplateSelector';
 import { CameraStudio } from '@/features/camera/CameraStudio';
 import { FinalPreview } from '@/features/preview/FinalPreview';
+import { ErrorBoundary } from '@/features/common/ErrorBoundary';
 
 type AppStage = Stage | 'payment';
+
+interface EventSettings {
+  is_active: boolean;
+  event_title: string;
+  event_subtitle: string;
+  watermark_text: string;
+  bypass_payment: boolean;
+}
 
 const STORAGE_KEY = 'pb_session_v1';
 const PAYMENT_IDLE_MS = 5 * 60 * 1000;
@@ -36,11 +45,24 @@ function App() {
   const [templates, setTemplates] = useState<Template[]>(allTemplates);
   const [selectedId, setSelectedId] = useState(saved.selectedId ?? 'classic3');
   const [photos, setPhotos] = useState<string[]>([]);
+  const [bursts, setBursts] = useState<string[][]>([]);
   const [retakeSlotIndex, setRetakeSlotIndex] = useState<number | null>(null);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(saved.expiresAt);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(
     saved.expiresAt ? Math.max(0, Math.floor((saved.expiresAt - Date.now()) / 1000)) : null,
   );
+  const [eventSettings, setEventSettings] = useState<EventSettings | null>(null);
+
+  useEffect(() => {
+    fetch('http://localhost/photobooth/backend/index.php/Admin_event/api_current')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && d.status === 'ok') {
+          setEventSettings(d);
+        }
+      })
+      .catch((err) => console.warn('Event settings not loaded:', err));
+  }, []);
 
   useEffect(() => {
     fetchTemplates()
@@ -76,6 +98,7 @@ function App() {
       /* abaikan */
     }
     setPhotos([]);
+    setBursts([]);
     setRetakeSlotIndex(null);
     setSessionExpiresAt(null);
     setRemainingSeconds(null);
@@ -142,8 +165,11 @@ function App() {
     [templates]
   );
 
-  const handleCaptureComplete = useCallback((imgs: string[]) => {
+  const handleCaptureComplete = useCallback((imgs: string[], burstFrames?: string[][]) => {
     setPhotos(imgs);
+    if (burstFrames && burstFrames.length > 0) {
+      setBursts(burstFrames);
+    }
     setRetakeSlotIndex(null);
     setStage('preview');
   }, []);
@@ -158,7 +184,18 @@ function App() {
     <div className="min-h-screen bg-neutral-950 text-neutral-100 antialiased">
       <AmbientBackground />
 
-      {stage === 'hero' && <Hero onStart={() => setStage('payment')} />}
+      {stage === 'hero' && (
+        <Hero
+          onStart={() => {
+            if (eventSettings?.is_active && eventSettings.bypass_payment) {
+              setSessionExpiresAt(Date.now() + 15 * 60 * 1000);
+              setStage('template');
+            } else {
+              setStage('payment');
+            }
+          }}
+        />
+      )}
 
       {stage === 'payment' && (
         <PaymentGate
@@ -169,9 +206,22 @@ function App() {
         />
       )}
 
-      {/* Badge timer sesi, muncul di semua stage setelah payment approved */}
+      {/* Top Event Banner (White-label event mode) */}
+      {eventSettings?.is_active && (
+        <div className="fixed top-4 left-4 z-50 flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-500/90 to-pink-500/90 px-4 py-1.5 text-xs font-bold text-white shadow-xl backdrop-blur-md border border-white/20 animate-in fade-in">
+          <span>🎟️</span>
+          <span className="font-semibold">{eventSettings.event_title}</span>
+          {eventSettings.bypass_payment && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 text-[10px] uppercase font-mono tracking-wide">
+              Free Pass
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Top Floating Controls (Session Timer) */}
       {remainingSeconds !== null && stage !== 'payment' && stage !== 'hero' && (
-        <div className="fixed top-4 right-4 z-50 rounded-full bg-black/70 px-4 py-2 text-sm font-medium text-white backdrop-blur">
+        <div className="fixed top-4 right-4 z-50 rounded-full bg-black/75 px-3.5 py-1.5 text-xs font-semibold text-white backdrop-blur-md border border-white/10 shadow-lg font-mono">
           ⏱ {formatTime(remainingSeconds)}
         </div>
       )}
@@ -200,21 +250,26 @@ function App() {
       )}
 
       {stage === 'preview' && (
-        <FinalPreview
-          template={getTemplate(selectedId)}
-          photos={photos}
-          onRetakeAll={() => {
-            setPhotos([]);
-            setRetakeSlotIndex(null);
-            setStage('camera');
-          }}
-          onRetakeSlot={(slotIdx: number) => {
-            setRetakeSlotIndex(slotIdx);
-            setStage('camera');
-          }}
-          onChangeTemplate={(id) => setSelectedId(id)}
-          onRestart={resetToHero}
-        />
+        <ErrorBoundary onReset={() => setStage('camera')}>
+          <FinalPreview
+            template={getTemplate(selectedId)}
+            photos={photos}
+            bursts={bursts}
+            watermarkText={eventSettings?.is_active ? eventSettings.watermark_text : undefined}
+            onRetakeAll={() => {
+              setPhotos([]);
+              setBursts([]);
+              setRetakeSlotIndex(null);
+              setStage('camera');
+            }}
+            onRetakeSlot={(slotIdx: number) => {
+              setRetakeSlotIndex(slotIdx);
+              setStage('camera');
+            }}
+            onChangeTemplate={(id) => setSelectedId(id)}
+            onRestart={resetToHero}
+          />
+        </ErrorBoundary>
       )}
     </div>
   );

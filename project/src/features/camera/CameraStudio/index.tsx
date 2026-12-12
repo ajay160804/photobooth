@@ -15,7 +15,7 @@ interface Props {
   template: Template;
   initialPhotos?: string[];
   initialRetakeIndex?: number | null;
-  onCaptureComplete: (photos: string[]) => void;
+  onCaptureComplete: (photos: string[], bursts?: string[][]) => void;
   onChangeTemplate: () => void;
   onExit: () => void;
 }
@@ -132,6 +132,8 @@ export function CameraStudio({
 
   const [countdown, setCountdown] = useState(0);
   const [flash, setFlash] = useState(false);
+  const [bursts, setBursts] = useState<string[][]>([]);
+  const [isBursting, setIsBursting] = useState<boolean>(false);
   const [showTimerUI, setShowTimerUI] = useState(false);
   // showFilters: di mobile = popup overlay; di lg+ = selalu tampil di sidebar kiri
   const [showFilters, setShowFilters] = useState(false);
@@ -157,7 +159,7 @@ export function CameraStudio({
     streamRef.current = null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false,
       });
       if (run !== startRunRef.current) {
@@ -274,53 +276,137 @@ export function CameraStudio({
       drawEffects(ctx, effect, faces, performance.now() / 1000);
     }
 
-    return baseCanvas.toDataURL('image/jpeg', 0.92);
+    return baseCanvas.toDataURL('image/jpeg', 0.94);
+  }, [filterCss, effect, facesRef]);
+
+  // Frame cepat untuk rangkaian Boomerang HD
+  const captureBurstFrame = useCallback((): string | null => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) return null;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    // Resolusi HD untuk Boomerang: gunakan resolusi kamera native hingga 1280px
+    const tw = Math.min(1280, vw);
+    const th = Math.round((vh * tw) / vw);
+
+    const baseCanvas = document.createElement('canvas');
+    baseCanvas.width = tw;
+    baseCanvas.height = th;
+    const ctx = baseCanvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(tw, 0);
+    ctx.scale(-1, 1);
+    ctx.filter = filterCss === 'none' ? 'none' : filterCss;
+    ctx.drawImage(video, 0, 0, tw, th);
+
+    if (effect !== 'none') {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.filter = 'none';
+      const faces: FaceInput[] = facesRef.current.map((tf) => ({
+        id: tf.id,
+        pt: (i) => ({ x: tw - tf.points[i].x * tw, y: tf.points[i].y * th }),
+      }));
+      drawEffects(ctx, effect, faces, performance.now() / 1000);
+    }
+
+    return baseCanvas.toDataURL('image/jpeg', 0.94);
   }, [filterCss, effect, facesRef]);
 
   const doCountdownAndCapture = useCallback(async () => {
     if (capturingRef.current) return;
     capturingRef.current = true;
 
-    if (timer > 0) {
-      for (let c = timer; c > 0; c--) {
-        setCountdown(c);
-        sound.beep(c === 1);
-        await sleep(1000);
-      }
-      setCountdown(0);
-    }
+    try {
+      let capturedBurst: string[] = [];
 
-    sound.shutter();
-    setFlash(true);
-    await sleep(80);
-    const photo = capturePhoto();
-    setFlash(false);
+      if (timer > 0) {
+        for (let c = timer; c > 0; c--) {
+          setCountdown(c);
+          sound.beep(c === 1);
 
-    if (photo) {
-      setPhotos((prev) => {
-        const next = [...prev];
-        next[targetSlot] = photo;
-
-        const allFilled = next.length >= targetCount && next.slice(0, targetCount).every(Boolean);
-
-        if (initialRetakeIndex !== null) {
-          setTimeout(() => onCaptureComplete(next.slice(0, targetCount)), 500);
-        } else if (allFilled) {
-          setTimeout(() => onCaptureComplete(next.slice(0, targetCount)), 600);
-        } else {
-          const nextEmpty = next.findIndex((p, idx) => idx < targetCount && !p);
-          if (nextEmpty !== -1) {
-            setTargetSlot(nextEmpty);
-          } else if (targetSlot < targetCount - 1) {
-            setTargetSlot(targetSlot + 1);
+          if (c === 1) {
+            // Detik terakhir sebelum shutter: rekam burst frames untuk Boomerang!
+            setIsBursting(true);
+            const frames: string[] = [];
+            for (let i = 0; i < 10; i++) {
+              const f = captureBurstFrame();
+              if (f) frames.push(f);
+              await sleep(90);
+            }
+            capturedBurst = frames;
+            setIsBursting(false);
+          } else {
+            await sleep(1000);
           }
         }
+        setCountdown(0);
+      } else {
+        // Tanpa timer: rekam burst kilat sebelum shutter
+        setIsBursting(true);
+        const frames: string[] = [];
+        for (let i = 0; i < 8; i++) {
+          const f = captureBurstFrame();
+          if (f) frames.push(f);
+          await sleep(90);
+        }
+        capturedBurst = frames;
+        setIsBursting(false);
+      }
 
-        return next;
-      });
+      sound.shutter();
+      setFlash(true);
+      await sleep(80);
+      const photo = capturePhoto();
+      setFlash(false);
+
+      if (photo) {
+        if (capturedBurst.length > 0) {
+          capturedBurst.push(photo);
+        } else {
+          capturedBurst = [photo];
+        }
+
+        setBursts((prevBursts) => {
+          const nextBursts = [...prevBursts];
+          nextBursts[targetSlot] = capturedBurst;
+
+          setPhotos((prev) => {
+            const next = [...prev];
+            next[targetSlot] = photo;
+
+            const allFilled = next.length >= targetCount && next.slice(0, targetCount).every(Boolean);
+
+            if (initialRetakeIndex !== null) {
+              setTimeout(() => onCaptureComplete(next.slice(0, targetCount), nextBursts.slice(0, targetCount)), 500);
+            } else if (allFilled) {
+              setTimeout(() => onCaptureComplete(next.slice(0, targetCount), nextBursts.slice(0, targetCount)), 600);
+            } else {
+              const nextEmpty = next.findIndex((p, idx) => idx < targetCount && !p);
+              if (nextEmpty !== -1) {
+                setTargetSlot(nextEmpty);
+              } else if (targetSlot < targetCount - 1) {
+                setTargetSlot(targetSlot + 1);
+              }
+            }
+
+            return next;
+          });
+
+          return nextBursts;
+        });
+      }
+    } catch (err) {
+      console.error('Capture error:', err);
+    } finally {
+      setCountdown(0);
+      setIsBursting(false);
+      setFlash(false);
+      capturingRef.current = false;
     }
-    capturingRef.current = false;
-  }, [timer, capturePhoto, targetCount, targetSlot, initialRetakeIndex, onCaptureComplete]);
+  }, [timer, capturePhoto, captureBurstFrame, targetCount, targetSlot, initialRetakeIndex, onCaptureComplete]);
 
   const handleCapture = useCallback(() => {
     void doCountdownAndCapture();
@@ -328,6 +414,7 @@ export function CameraStudio({
 
   const handleRetakeAll = useCallback(() => {
     setPhotos([]);
+    setBursts([]);
     setTargetSlot(0);
     sound.click();
   }, []);
@@ -575,6 +662,12 @@ export function CameraStudio({
                     <span className="h-2 w-2 rounded-full bg-red-500" style={{ animation: 'pb-blink 1.2s infinite' }} />
                     REC
                   </div>
+                  {isBursting && (
+                    <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full bg-gradient-to-r from-pink-500 to-rose-500 px-4 py-1.5 text-xs font-bold text-white shadow-lg backdrop-blur animate-bounce">
+                      <span className="h-2 w-2 rounded-full bg-white animate-ping" />
+                      <span>🎬 Gerak terus! (Merekam Boomerang...)</span>
+                    </div>
+                  )}
                   <div className="absolute inset-x-0 h-px bg-white/25" style={{ animation: 'pb-scan 4s linear infinite' }} />
                 </div>
 
@@ -705,7 +798,7 @@ export function CameraStudio({
         <div className="flex flex-col items-center gap-1">
           <button
             onClick={handleCapture}
-            disabled={!ready || !!error}
+            disabled={!ready || !!error || countdown > 0 || isBursting}
             className="flex h-20 w-20 items-center justify-center rounded-full bg-white p-1.5 shadow-[0_6px_0_rgba(0,20,60,0.35),0_10px_25px_rgba(0,20,60,0.35)] transition-all hover:scale-105 active:translate-y-1 active:scale-95 disabled:opacity-40 sm:h-24 sm:w-24"
           >
             <div

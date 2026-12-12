@@ -13,6 +13,10 @@ class Admin extends CI_Controller {
         }
     }
 
+    public function index() {
+        redirect('Admin/dashboard');
+    }
+
     public function templates() {
         $data['templates'] = $this->Templates_model->getAll();
         $data['page_title'] = 'Kelola Template Photobooth';
@@ -201,10 +205,11 @@ class Admin extends CI_Controller {
         $data['payment_methods'] = $this->Orders_model->getPaymentMethodBreakdown();
         $data['recent_orders'] = $this->Orders_model->getRecentOrders(8);
         $data['page_title'] = 'Dashboard Analisis & Pendapatan';
+        $data['nav_active'] = 'dashboard';
 
-        
+        $this->load->view('templates/_header', $data);
         $this->load->view('dashboard', $data);
-        
+        $this->load->view('templates/_footer');
     }
 
     public function orders() {

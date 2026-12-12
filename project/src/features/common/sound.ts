@@ -104,6 +104,10 @@ export class SoundManager {
     }
   }
 
+  countdown(high = false) {
+    this.beep(high);
+  }
+
   click() {
     if (!this._enabled) return;
     try {

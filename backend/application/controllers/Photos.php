@@ -80,13 +80,158 @@ class Photos extends CI_Controller {
         $driveUrl = 'https://drive.google.com/uc?export=download&id=' . $m[1];
     }
 
+    // Simpan data boomerang jika disertakan
+    $boomerangSaved = false;
+    if (!empty($raw['boomerang_gif']) || !empty($raw['boomerang_video']) || !empty($raw['boomerang_bursts'])) {
+        $boomerangFilename = null;
+
+        if (!empty($raw['boomerang_gif'])) {
+            $b64Gif = explode(',', $raw['boomerang_gif'])[1] ?? $raw['boomerang_gif'];
+            $gifData = base64_decode($b64Gif);
+            if ($gifData) {
+                $boomerangFilename = $raw['template_slug'] . '-boomerang-' . time() . '-' . uniqid() . '.gif';
+                $gifPath = FCPATH . 'uploads/boomerangs/' . $boomerangFilename;
+                if (!is_dir(FCPATH . 'uploads/boomerangs/')) {
+                    @mkdir(FCPATH . 'uploads/boomerangs/', 0777, true);
+                }
+                file_put_contents($gifPath, $gifData);
+
+                // Upload Boomerang GIF HD langsung ke folder Google Drive bersama foto hasil & mentah!
+                $this->upload_to_drive($gifPath, $nama . '-boomerang.gif', $folderName);
+            }
+        }
+
+        // Simpan & upload juga file video MP4 jika dikirimkan oleh frontend
+        if (!empty($raw['boomerang_video'])) {
+            $b64Vid = explode(',', $raw['boomerang_video'])[1] ?? $raw['boomerang_video'];
+            $vidData = base64_decode($b64Vid);
+            if ($vidData) {
+                $vidFilename = $raw['template_slug'] . '-boomerang-' . time() . '-' . uniqid() . '.mp4';
+                $vidPath = FCPATH . 'uploads/boomerangs/' . $vidFilename;
+                if (!is_dir(FCPATH . 'uploads/boomerangs/')) {
+                    @mkdir(FCPATH . 'uploads/boomerangs/', 0777, true);
+                }
+                file_put_contents($vidPath, $vidData);
+
+                // Upload Boomerang Video MP4 ke Google Drive untuk kemudahan share ke IG Story / WA
+                $this->upload_to_drive($vidPath, $nama . '-boomerang.mp4', $folderName);
+            }
+        }
+
+        $savedRawFrames = [];
+        if (!empty($raw['boomerang_bursts']) && is_array($raw['boomerang_bursts'])) {
+            $rawBurstDir = FCPATH . 'uploads/boomerangs_raw/';
+            if (!is_dir($rawBurstDir)) {
+                @mkdir($rawBurstDir, 0777, true);
+            }
+
+            foreach ($raw['boomerang_bursts'] as $sIdx => $slotFrames) {
+                $savedRawFrames[$sIdx] = [];
+                if (is_array($slotFrames)) {
+                    foreach ($slotFrames as $fIdx => $frameDataUrl) {
+                        if (!is_string($frameDataUrl) || strpos($frameDataUrl, 'data:image/') !== 0) continue;
+                        $frameBin = base64_decode(explode(',', $frameDataUrl)[1] ?? '');
+                        if (!$frameBin) continue;
+
+                        $frameName = $stamp . '-slot' . ($sIdx + 1) . '-f' . ($fIdx + 1) . '.jpg';
+                        file_put_contents($rawBurstDir . $frameName, $frameBin);
+                        $savedRawFrames[$sIdx][] = $frameName;
+                    }
+                }
+            }
+        }
+
+        $this->db->insert('boomerangs', [
+            'customer_name'  => $raw['customer_name'] ?? null,
+            'template_slug'  => $raw['template_slug'],
+            'boomerang_file' => $boomerangFilename,
+            'raw_frames'     => json_encode($savedRawFrames),
+            'created_at'     => date('Y-m-d H:i:s'),
+        ]);
+        $boomerangSaved = true;
+    }
+
     echo json_encode([
-        'status'       => true,
-        'filename'     => $filename,
-        'drive_url'    => $driveUrl,
-        'folder_url'   => $folderUrl,
-        'raw_uploaded' => $rawCount,
-        'drive_debug'  => $mainDebug,
+        'status'          => true,
+        'filename'        => $filename,
+        'drive_url'       => $driveUrl,
+        'folder_url'      => $folderUrl,
+        'raw_uploaded'    => $rawCount,
+        'boomerang_saved' => $boomerangSaved,
+        'drive_debug'     => $mainDebug,
+    ]);
+}
+
+public function save_boomerang() {
+    set_time_limit(300);
+
+    header('Access-Control-Allow-Origin: *');
+    header('Access-Control-Allow-Methods: POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Content-Type');
+
+    if ($this->input->method() === 'options') {
+        return;
+    }
+
+    $raw = json_decode(file_get_contents('php://input'), true);
+
+    if (empty($raw['template_slug'])) {
+        echo json_encode(['status' => false, 'message' => 'Template slug diperlukan']);
+        return;
+    }
+
+    $stamp = $raw['template_slug'] . '-' . time() . '-' . uniqid();
+    $boomerangFilename = null;
+
+    if (!empty($raw['boomerang_gif'])) {
+        $b64Gif = explode(',', $raw['boomerang_gif'])[1] ?? $raw['boomerang_gif'];
+        $gifData = base64_decode($b64Gif);
+        if ($gifData) {
+            $boomerangFilename = $stamp . '.gif';
+            $gifPath = FCPATH . 'uploads/boomerangs/' . $boomerangFilename;
+            if (!is_dir(FCPATH . 'uploads/boomerangs/')) {
+                @mkdir(FCPATH . 'uploads/boomerangs/', 0777, true);
+            }
+            file_put_contents($gifPath, $gifData);
+        }
+    }
+
+    $savedRawFrames = [];
+    if (!empty($raw['boomerang_bursts']) && is_array($raw['boomerang_bursts'])) {
+        $rawBurstDir = FCPATH . 'uploads/boomerangs_raw/';
+        if (!is_dir($rawBurstDir)) {
+            @mkdir($rawBurstDir, 0777, true);
+        }
+
+        foreach ($raw['boomerang_bursts'] as $sIdx => $slotFrames) {
+            $savedRawFrames[$sIdx] = [];
+            if (is_array($slotFrames)) {
+                foreach ($slotFrames as $fIdx => $frameDataUrl) {
+                    if (!is_string($frameDataUrl) || strpos($frameDataUrl, 'data:image/') !== 0) continue;
+                    $frameBin = base64_decode(explode(',', $frameDataUrl)[1] ?? '');
+                    if (!$frameBin) continue;
+
+                    $frameName = $stamp . '-slot' . ($sIdx + 1) . '-f' . ($fIdx + 1) . '.jpg';
+                    file_put_contents($rawBurstDir . $frameName, $frameBin);
+                    $savedRawFrames[$sIdx][] = $frameName;
+                }
+            }
+        }
+    }
+
+    $this->db->insert('boomerangs', [
+        'customer_name'  => $raw['customer_name'] ?? null,
+        'template_slug'  => $raw['template_slug'],
+        'boomerang_file' => $boomerangFilename,
+        'raw_frames'     => json_encode($savedRawFrames),
+        'created_at'     => date('Y-m-d H:i:s'),
+    ]);
+
+    echo json_encode([
+        'status'         => true,
+        'id'             => $this->db->insert_id(),
+        'boomerang_file' => $boomerangFilename,
+        'raw_count'      => count($savedRawFrames),
     ]);
 }
     public function gallery() {
@@ -133,22 +278,38 @@ class Photos extends CI_Controller {
         imagedestroy($img);
 
         ob_start();
-        imagejpeg($bg, null, 88);
+        imagejpeg($bg, null, 95);
         $data = ob_get_clean();
         imagedestroy($bg);
 
         return $data;
     }
 
-        private function upload_to_drive($path, $filename, $folder = null)
-        {
-            $url = $this->config->item('gdrive_url');
-            if (!$url || !file_exists($path)) return null;
+    private function upload_to_drive($path, $filename, $folder = null)
+    {
+        $url = $this->config->item('gdrive_url');
+        if (!$url || !file_exists($path)) return null;
 
-            $this->drive_folder_url = null;
+        $this->drive_folder_url = null;
 
-            $isJpg = (bool) preg_match('/\.jpe?g$/i', $filename);
-            $jpeg  = $isJpg ? null : $this->make_drive_jpeg($path);
+        $isGif = (bool) preg_match('/\.gif$/i', $filename);
+        $isMp4 = (bool) preg_match('/\.(mp4|webm)$/i', $filename);
+        $isJpg = (bool) preg_match('/\.jpe?g$/i', $filename);
+
+        if ($isGif) {
+            $binary = file_get_contents($path);
+            $name   = $filename;
+            $mime   = 'image/gif';
+        } elseif ($isMp4) {
+            $binary = file_get_contents($path);
+            $name   = preg_replace('/\.webm$/i', '.mp4', $filename);
+            $mime   = 'video/mp4';
+        } elseif ($isJpg) {
+            $binary = file_get_contents($path);
+            $name   = $filename;
+            $mime   = 'image/jpeg';
+        } else {
+            $jpeg  = $this->make_drive_jpeg($path);
             if ($jpeg !== null) {
                 $binary = $jpeg;
                 $name   = preg_replace('/\.png$/i', '.jpg', $filename);
@@ -156,8 +317,9 @@ class Photos extends CI_Controller {
             } else {
                 $binary = file_get_contents($path);
                 $name   = $filename;
-                $mime   = $isJpg ? 'image/jpeg' : 'image/png';
+                $mime   = 'image/png';
             }
+        }
 
             $body = json_encode([
                 'secret'   => $this->config->item('gdrive_secret'),
@@ -176,8 +338,8 @@ class Photos extends CI_Controller {
                     CURLOPT_HTTPHEADER     => ['Content-Type: text/plain'],
                     CURLOPT_RETURNTRANSFER => true,
                     CURLOPT_FOLLOWLOCATION => true,
-                    CURLOPT_CONNECTTIMEOUT => 10,
-                    CURLOPT_TIMEOUT        => 25,
+                    CURLOPT_CONNECTTIMEOUT => 15,
+                    CURLOPT_TIMEOUT        => 60,
                 ]);
                 $res = curl_exec($ch);
 
